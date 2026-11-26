@@ -1,5 +1,15 @@
 import { useState, useEffect } from 'react';
-import { collection, getDocs, doc, setDoc } from 'firebase/firestore';
+import {
+  collection,
+  getDocs,
+  doc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  writeBatch
+} from 'firebase/firestore';
 import { createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import { db, secondaryAuth } from '../services/firebase';
 
@@ -11,11 +21,13 @@ export default function MasterPanel() {
   const [stats, setStats] = useState({ totalEmpresas: 0, totalLocales: 0, totalMatafuegos: 0 });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [selectedEmpresa, setSelectedEmpresa] = useState(null);
 
-  const [form, setForm] = useState({ 
-    nombre: '', 
-    cuit: '', 
+  const [selectedEmpresa, setSelectedEmpresa] = useState(null);
+  const [editingEmpresa, setEditingEmpresa] = useState(null);
+
+  const [form, setForm] = useState({
+    nombre: '',
+    cuit: '',
     adminEmail: '',
     password: PASSWORD_DEFAULT
   });
@@ -70,6 +82,7 @@ export default function MasterPanel() {
     fetchDashboardData();
   }, []);
 
+  // ===================== ALTA DE EMPRESA =====================
   const handleCrearEmpresa = async (e) => {
     e.preventDefault();
     const emailNormalizado = form.adminEmail.trim().toLowerCase();
@@ -81,15 +94,13 @@ export default function MasterPanel() {
     }
 
     setSaving(true);
-    
+
     try {
-      // 1. Creamos la cuenta en Firebase Auth usando la app secundaria (no cierra tu sesión)
       await createUserWithEmailAndPassword(secondaryAuth, emailNormalizado, passwordFinal);
       await signOut(secondaryAuth);
 
-      const nuevaEmpresaId = `emp_${Date.now()}`; 
+      const nuevaEmpresaId = `emp_${Date.now()}`;
 
-      // 2. Registramos la empresa y el usuario admin en Firestore
       await setDoc(doc(db, 'empresas', nuevaEmpresaId), {
         nombre: form.nombre.trim(),
         cuit: form.cuit.trim(),
@@ -110,9 +121,9 @@ export default function MasterPanel() {
         `Usuario: ${emailNormalizado}\n` +
         `Contraseña inicial: ${passwordFinal}`
       );
-      
+
       setForm({ nombre: '', cuit: '', adminEmail: '', password: PASSWORD_DEFAULT });
-      fetchDashboardData(); 
+      fetchDashboardData();
     } catch (error) {
       console.error("Error creando inquilino:", error);
       if (error.code === 'auth/email-already-in-use') {
@@ -134,8 +145,118 @@ export default function MasterPanel() {
     }
   };
 
-  const localesSeleccionados = selectedEmpresa ? allLocales.filter(loc => loc.empresaId === selectedEmpresa.id) : [];
-  
+  // ===================== EDICIÓN DE EMPRESA =====================
+  const handleOpenEdit = (e, emp) => {
+    if (e) e.stopPropagation();
+    setSelectedEmpresa(null);
+    setEditingEmpresa({
+      id: emp.id,
+      nombre: emp.nombre || '',
+      cuit: emp.cuit || '',
+      adminId: emp.adminId || '',
+      originalAdminId: (emp.adminId || '').toLowerCase()
+    });
+  };
+
+  const handleUpdateEmpresa = async (e) => {
+    e.preventDefault();
+    if (!editingEmpresa) return;
+
+    const nombreLimpio = editingEmpresa.nombre.trim();
+    const cuitLimpio = editingEmpresa.cuit.trim();
+    const emailNuevo = editingEmpresa.adminId.trim().toLowerCase();
+    const emailViejo = editingEmpresa.originalAdminId;
+
+    setSaving(true);
+    try {
+      await updateDoc(doc(db, 'empresas', editingEmpresa.id), {
+        nombre: nombreLimpio,
+        cuit: cuitLimpio,
+        adminId: emailNuevo
+      });
+
+      if (emailViejo && emailViejo !== emailNuevo) {
+        await setDoc(doc(db, 'usuarios', emailNuevo), {
+          email: emailNuevo,
+          nombre: `Admin de ${nombreLimpio}`,
+          rol: 'admin',
+          empresaId: editingEmpresa.id
+        });
+        await deleteDoc(doc(db, 'usuarios', emailViejo));
+      } else if (emailNuevo) {
+        await setDoc(
+          doc(db, 'usuarios', emailNuevo),
+          {
+            email: emailNuevo,
+            nombre: `Admin de ${nombreLimpio}`,
+            rol: 'admin',
+            empresaId: editingEmpresa.id
+          },
+          { merge: true }
+        );
+      }
+
+      alert("✅ Empresa actualizada correctamente.");
+      setEditingEmpresa(null);
+      fetchDashboardData();
+    } catch (error) {
+      console.error("Error actualizando empresa:", error);
+      alert("❌ No se pudo actualizar la empresa: " + error.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ===================== ELIMINACIÓN EN CASCADA =====================
+  const handleEliminarEmpresa = async (emp) => {
+    const confirmacion = window.confirm(
+      `¿Eliminar definitivamente a "${emp.nombre}"?\n\n` +
+      `Esta acción borrará la empresa junto con TODOS sus locales, matafuegos, rutas, técnicos y dueños asociados en Firestore.`
+    );
+    if (!confirmacion) return;
+
+    setSaving(true);
+    try {
+      const [localesSnap, usuariosSnap, rutasSnap] = await Promise.all([
+        getDocs(query(collection(db, 'locales'), where('empresaId', '==', emp.id))),
+        getDocs(query(collection(db, 'usuarios'), where('empresaId', '==', emp.id))),
+        getDocs(query(collection(db, 'rutas'), where('empresaId', '==', emp.id)))
+      ]);
+
+      const refsAEliminar = [
+        ...localesSnap.docs.map(d => d.ref),
+        ...usuariosSnap.docs.map(d => d.ref),
+        ...rutasSnap.docs.map(d => d.ref),
+        doc(db, 'empresas', emp.id)
+      ];
+
+      // Firestore permite hasta 500 operaciones por batch; dividimos en bloques de 400
+      for (let i = 0; i < refsAEliminar.length; i += 400) {
+        const batch = writeBatch(db);
+        refsAEliminar.slice(i, i + 400).forEach(ref => batch.delete(ref));
+        await batch.commit();
+      }
+
+      alert(
+        `🗑️ "${emp.nombre}" y todos sus datos fueron eliminados de Firestore.\n\n` +
+        `Nota: Si querés volver a registrar el correo "${emp.adminId}" con contraseña en el futuro, borralo también desde Firebase Console > Authentication.`
+      );
+
+      setSelectedEmpresa(null);
+      setEditingEmpresa(null);
+      fetchDashboardData();
+    } catch (error) {
+      console.error("Error eliminando empresa:", error);
+      alert("❌ Hubo un error al eliminar la empresa: " + error.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const localesSeleccionados = selectedEmpresa
+    ? allLocales.filter(loc => loc.empresaId === selectedEmpresa.id)
+    : [];
+
   let vigentesEmpresa = 0;
   let vencidosEmpresa = 0;
   const hoy = new Date();
@@ -153,7 +274,7 @@ export default function MasterPanel() {
     <div className="pb-20 font-sans">
       <div className="mb-8 border-b border-steel pb-4">
         <h1 className="text-[24px] text-ink font-oswald uppercase tracking-wide font-semibold m-0 flex items-center gap-2">
-          <span className="text-red"></span> Panel Maestro de Trazo
+          Panel Maestro de Trazo
         </h1>
         <p className="text-steel-2 text-[14px] mt-1">Supervisión de inquilinos y volumen operativo del sistema.</p>
       </div>
@@ -176,12 +297,12 @@ export default function MasterPanel() {
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
-        
+
         {/* COLUMNA 1: FORMULARIO DE ALTA */}
         <div className="xl:col-span-1">
           <div className="bg-white border-t-4 border-t-ink border-x border-b border-steel rounded shadow-sm p-6 sticky top-6">
             <h2 className="text-[16px] font-oswald uppercase tracking-wide mb-5">Nueva Empresa Contratante</h2>
-            
+
             <form onSubmit={handleCrearEmpresa}>
               <div className="mb-4">
                 <label className="form-label">Nombre de la Empresa *</label>
@@ -201,7 +322,7 @@ export default function MasterPanel() {
                 <span className="text-[11px] text-steel-2 block mt-1">Podés dejar la default o cambiarla (mín. 6 caracteres).</span>
               </div>
               <button type="submit" disabled={saving} className="btn btn-ink w-full py-3 font-bold uppercase tracking-widest text-[13px] cursor-pointer">
-                {saving ? 'Desplegando...' : 'Habilitar Inquilino'}
+                {saving ? 'Procesando...' : 'Habilitar Inquilino'}
               </button>
             </form>
           </div>
@@ -214,7 +335,7 @@ export default function MasterPanel() {
               <h3 className="text-[14px] font-oswald font-bold uppercase tracking-wide text-ink m-0">Rendimiento por Franquicia</h3>
               <span className="text-[11px] text-steel-2">Hacé clic en una empresa para ver detalles</span>
             </div>
-            
+
             <div className="overflow-x-auto">
               <table className="w-full text-[13px] text-left border-collapse">
                 <thead>
@@ -223,12 +344,13 @@ export default function MasterPanel() {
                     <th className="font-semibold text-[10.5px] uppercase tracking-wider px-5 py-3 text-center">Locales</th>
                     <th className="font-semibold text-[10.5px] uppercase tracking-wider px-5 py-3 text-center">Equipos</th>
                     <th className="font-semibold text-[10.5px] uppercase tracking-wider px-5 py-3">Tenant ID</th>
+                    <th className="px-5 py-3 text-right"></th>
                   </tr>
                 </thead>
                 <tbody>
                   {empresas.map((emp) => (
-                    <tr 
-                      key={emp.id} 
+                    <tr
+                      key={emp.id}
                       onClick={() => setSelectedEmpresa(emp)}
                       className="border-b border-steel last:border-0 hover:bg-paper transition-colors cursor-pointer group"
                     >
@@ -247,11 +369,19 @@ export default function MasterPanel() {
                           {emp.id}
                         </div>
                       </td>
+                      <td className="px-5 py-4 text-right">
+                        <button
+                          onClick={(e) => handleOpenEdit(e, emp)}
+                          className="opacity-0 group-hover:opacity-100 text-[10px] uppercase font-bold text-steel-2 hover:text-ink transition-all px-2.5 py-1 bg-white border border-steel rounded cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                      </td>
                     </tr>
                   ))}
                   {empresas.length === 0 && (
                     <tr>
-                      <td colSpan="4" className="px-5 py-12 text-center text-steel-2 italic">
+                      <td colSpan="5" className="px-5 py-12 text-center text-steel-2 italic">
                         Todavía no hay empresas dadas de alta en la plataforma.
                       </td>
                     </tr>
@@ -263,20 +393,21 @@ export default function MasterPanel() {
         </div>
       </div>
 
-      {/* VENTANA MODAL: DETALLES DE LA EMPRESA SELECCIONADA */}
+      {/* MODAL: DETALLES DE LA EMPRESA SELECCIONADA */}
       {selectedEmpresa && (
         <div className="fixed inset-0 bg-ink/70 z-50 flex items-center justify-center p-5 backdrop-blur-sm">
           <div className="bg-white rounded max-w-[700px] w-full shadow-2xl flex flex-col max-h-[90vh]">
             <div className="p-6 border-b border-steel flex justify-between items-start bg-paper/30">
               <div>
                 <h3 className="text-[22px] font-oswald uppercase tracking-wide text-ink m-0">{selectedEmpresa.nombre}</h3>
-                <div className="flex gap-4 mt-2">
+                <div className="flex gap-4 mt-2 flex-wrap">
                   <span className="text-[12px] text-steel-2 font-mono">CUIT: {selectedEmpresa.cuit}</span>
+                  <span className="text-[12px] text-steel-2 font-mono">Admin: {selectedEmpresa.adminId}</span>
                   <span className="text-[12px] text-steel-2 font-mono">Alta: {selectedEmpresa.fechaAlta || '-'}</span>
                 </div>
               </div>
-              <button 
-                onClick={() => setSelectedEmpresa(null)} 
+              <button
+                onClick={() => setSelectedEmpresa(null)}
                 className="text-steel-2 hover:text-red font-bold text-xl leading-none cursor-pointer border-none bg-transparent"
               >
                 ✕
@@ -304,7 +435,7 @@ export default function MasterPanel() {
               </div>
 
               <h4 className="text-[13px] font-bold uppercase tracking-wider text-ink mb-4 border-b border-steel pb-2">Cartera de Clientes ({localesSeleccionados.length})</h4>
-              
+
               <div className="space-y-3">
                 {localesSeleccionados.map(loc => {
                   const cantEquipos = loc.equipos ? loc.equipos.length : 0;
@@ -329,6 +460,101 @@ export default function MasterPanel() {
                 )}
               </div>
             </div>
+
+            {/* ACCIONES DE LA EMPRESA */}
+            <div className="p-4 border-t border-steel bg-paper/30 flex justify-between gap-3">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleEliminarEmpresa(selectedEmpresa)}
+                className="btn border border-red text-red hover:bg-red/10 px-4 py-2 text-xs font-bold uppercase tracking-wider cursor-pointer w-auto"
+              >
+                {saving ? 'Eliminando...' : 'Eliminar Empresa'}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={(e) => handleOpenEdit(e, selectedEmpresa)}
+                className="btn btn-ink px-5 py-2 text-xs font-bold uppercase tracking-wider cursor-pointer w-auto"
+              >
+                Modificar Datos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: MODIFICAR / ELIMINAR EMPRESA */}
+      {editingEmpresa && (
+        <div className="fixed inset-0 bg-ink/70 z-50 flex items-center justify-center p-5 backdrop-blur-sm">
+          <div className="bg-white rounded max-w-[450px] w-full p-6 shadow-2xl">
+            <h3 className="text-[16px] font-oswald uppercase tracking-wide mb-4 text-ink">Modificar Empresa</h3>
+
+            <form onSubmit={handleUpdateEmpresa}>
+              <div className="mb-4">
+                <label className="form-label">Nombre de la Empresa *</label>
+                <input
+                  required
+                  type="text"
+                  className="form-input"
+                  value={editingEmpresa.nombre}
+                  onChange={e => setEditingEmpresa({...editingEmpresa, nombre: e.target.value})}
+                />
+              </div>
+
+              <div className="mb-4">
+                <label className="form-label">CUIT / RUT *</label>
+                <input
+                  required
+                  type="text"
+                  className="form-input font-mono"
+                  value={editingEmpresa.cuit}
+                  onChange={e => setEditingEmpresa({...editingEmpresa, cuit: e.target.value})}
+                />
+              </div>
+
+              <div className="mb-6">
+                <label className="form-label">Correo del Administrador *</label>
+                <input
+                  required
+                  type="email"
+                  className="form-input font-mono"
+                  value={editingEmpresa.adminId}
+                  onChange={e => setEditingEmpresa({...editingEmpresa, adminId: e.target.value})}
+                />
+                <span className="text-[11px] text-steel-2 block mt-1">
+                  Actualiza el correo habilitado en Firestore. Si usás un correo sin Gmail nuevo, crealo en Firebase Auth o usá una cuenta de Google.
+                </span>
+              </div>
+
+              <div className="flex gap-2 flex-col sm:flex-row">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleEliminarEmpresa(editingEmpresa)}
+                  className="btn border border-red text-red hover:bg-red/10 flex-1 mb-2 sm:mb-0 cursor-pointer"
+                >
+                  Eliminar
+                </button>
+                <div className="flex gap-2 flex-1">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setEditingEmpresa(null)}
+                    className="btn btn-outline flex-1 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="btn btn-ink flex-1 cursor-pointer"
+                  >
+                    {saving ? 'Guardando...' : 'Guardar'}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}
