@@ -1,21 +1,23 @@
 import { useState, useEffect } from 'react';
 import { collection, getDocs, doc, setDoc } from 'firebase/firestore';
-import { db } from '../services/firebase';
+import { createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import { db, secondaryAuth } from '../services/firebase';
+
+const PASSWORD_DEFAULT = 'Trazo2026!';
 
 export default function MasterPanel() {
   const [empresas, setEmpresas] = useState([]);
-  const [allLocales, setAllLocales] = useState([]); // Guardamos todos los locales en memoria para cruzar datos gratis
+  const [allLocales, setAllLocales] = useState([]);
   const [stats, setStats] = useState({ totalEmpresas: 0, totalLocales: 0, totalMatafuegos: 0 });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  
-  // Estado para la ventana flotante de detalles
   const [selectedEmpresa, setSelectedEmpresa] = useState(null);
 
   const [form, setForm] = useState({ 
     nombre: '', 
     cuit: '', 
-    adminEmail: '' 
+    adminEmail: '',
+    password: PASSWORD_DEFAULT
   });
 
   const fetchDashboardData = async () => {
@@ -27,7 +29,7 @@ export default function MasterPanel() {
       const localesSnap = await getDocs(collection(db, 'locales'));
       const localesData = localesSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-      setAllLocales(localesData); // Lo guardamos para usarlo en el modal sin volver a consultar Firebase
+      setAllLocales(localesData);
 
       let contadorLocalesGlobal = 0;
       let contadorMatafuegosGlobal = 0;
@@ -37,8 +39,7 @@ export default function MasterPanel() {
         let matafuegosDeEstaEmpresa = 0;
 
         localesDeEstaEmpresa.forEach(loc => {
-          const cantidad = loc.equipos ? loc.equipos.length : 0;
-          matafuegosDeEstaEmpresa += cantidad;
+          matafuegosDeEstaEmpresa += loc.equipos ? loc.equipos.length : 0;
         });
 
         contadorLocalesGlobal += localesDeEstaEmpresa.length;
@@ -71,41 +72,68 @@ export default function MasterPanel() {
 
   const handleCrearEmpresa = async (e) => {
     e.preventDefault();
+    const emailNormalizado = form.adminEmail.trim().toLowerCase();
+    const passwordFinal = form.password.trim() || PASSWORD_DEFAULT;
+
+    if (passwordFinal.length < 6) {
+      alert("⚠️ La contraseña debe tener al menos 6 caracteres.");
+      return;
+    }
+
     setSaving(true);
     
     try {
-      const emailNormalizado = form.adminEmail.toLowerCase();
+      // 1. Creamos la cuenta en Firebase Auth usando la app secundaria (no cierra tu sesión)
+      await createUserWithEmailAndPassword(secondaryAuth, emailNormalizado, passwordFinal);
+      await signOut(secondaryAuth);
+
       const nuevaEmpresaId = `emp_${Date.now()}`; 
 
+      // 2. Registramos la empresa y el usuario admin en Firestore
       await setDoc(doc(db, 'empresas', nuevaEmpresaId), {
-        nombre: form.nombre,
-        cuit: form.cuit,
+        nombre: form.nombre.trim(),
+        cuit: form.cuit.trim(),
         adminId: emailNormalizado,
         fechaAlta: new Date().toLocaleDateString('es-AR')
       });
 
       await setDoc(doc(db, 'usuarios', emailNormalizado), {
         email: emailNormalizado,
-        nombre: `Admin de ${form.nombre}`,
+        nombre: `Admin de ${form.nombre.trim()}`,
         rol: 'admin',
         empresaId: nuevaEmpresaId
       });
 
-      alert(`✅ ¡SaaS configurado! La empresa ${form.nombre} ya puede usar el sistema.`);
+      alert(
+        `✅ ¡Empresa habilitada con éxito!\n\n` +
+        `Empresa: ${form.nombre}\n` +
+        `Usuario: ${emailNormalizado}\n` +
+        `Contraseña inicial: ${passwordFinal}`
+      );
       
-      setForm({ nombre: '', cuit: '', adminEmail: '' });
+      setForm({ nombre: '', cuit: '', adminEmail: '', password: PASSWORD_DEFAULT });
       fetchDashboardData(); 
     } catch (error) {
       console.error("Error creando inquilino:", error);
-      alert("Hubo un error al dar de alta la empresa.");
+      if (error.code === 'auth/email-already-in-use') {
+        alert("❌ Ese correo ya está registrado en Firebase Authentication.");
+      } else if (error.code === 'auth/invalid-email') {
+        alert("❌ El formato del correo electrónico no es válido.");
+      } else if (error.code === 'auth/weak-password') {
+        alert("❌ La contraseña es muy débil (mínimo 6 caracteres).");
+      } else if (error.code === 'auth/operation-not-allowed') {
+        alert("❌ Tenés que habilitar 'Correo electrónico/contraseña' en Firebase Console > Authentication > Sign-in method.");
+      } else {
+        alert("❌ Hubo un error al dar de alta la empresa: " + error.message);
+      }
     } finally {
+      if (secondaryAuth.currentUser) {
+        await signOut(secondaryAuth);
+      }
       setSaving(false);
     }
   };
 
-  // ==========================================
-  // LÓGICA DEL MODAL DE DETALLE DE EMPRESA
-  // ==========================================
   const localesSeleccionados = selectedEmpresa ? allLocales.filter(loc => loc.empresaId === selectedEmpresa.id) : [];
   
   let vigentesEmpresa = 0;
@@ -130,7 +158,7 @@ export default function MasterPanel() {
         <p className="text-steel-2 text-[14px] mt-1">Supervisión de inquilinos y volumen operativo del sistema.</p>
       </div>
 
-      {/* MÉTRICAS GLOBALES (Resumen SaaS) */}
+      {/* MÉTRICAS GLOBALES */}
       <div className="grid grid-cols-3 gap-4 mb-8">
         <div className="bg-white border border-steel rounded p-4 shadow-sm flex flex-col justify-center">
           <div className="text-[11px] text-steel-2 uppercase tracking-wider mb-1">Empresas Contratantes</div>
@@ -163,18 +191,23 @@ export default function MasterPanel() {
                 <label className="form-label">CUIT / RUT *</label>
                 <input required type="text" placeholder="20-XXXXXXXX-X" className="form-input font-mono" value={form.cuit} onChange={e => setForm({...form, cuit: e.target.value})} />
               </div>
-              <div className="mb-6">
-                <label className="form-label">Correo de Google del Administrador *</label>
-                <input required type="email" placeholder="dueño@gmail.com" className="form-input font-mono" value={form.adminEmail} onChange={e => setForm({...form, adminEmail: e.target.value})} />
+              <div className="mb-4">
+                <label className="form-label">Correo del Administrador *</label>
+                <input required type="email" placeholder="admin@empresa.com" className="form-input font-mono" value={form.adminEmail} onChange={e => setForm({...form, adminEmail: e.target.value})} />
               </div>
-              <button type="submit" disabled={saving} className="btn btn-ink w-full py-3 font-bold uppercase tracking-widest text-[13px]">
+              <div className="mb-6">
+                <label className="form-label">Contraseña Inicial (Default) *</label>
+                <input required minLength={6} type="text" className="form-input font-mono" value={form.password} onChange={e => setForm({...form, password: e.target.value})} />
+                <span className="text-[11px] text-steel-2 block mt-1">Podés dejar la default o cambiarla (mín. 6 caracteres).</span>
+              </div>
+              <button type="submit" disabled={saving} className="btn btn-ink w-full py-3 font-bold uppercase tracking-widest text-[13px] cursor-pointer">
                 {saving ? 'Desplegando...' : 'Habilitar Inquilino'}
               </button>
             </form>
           </div>
         </div>
 
-        {/* COLUMNA 2: LISTADO DE EMPRESAS Y SUS ESTADÍSTICAS */}
+        {/* COLUMNA 2: LISTADO DE EMPRESAS */}
         <div className="xl:col-span-2">
           <div className="bg-white border border-steel rounded shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-steel bg-paper/30 flex justify-between items-center">
@@ -230,14 +263,10 @@ export default function MasterPanel() {
         </div>
       </div>
 
-      {/* ======================================================= */}
       {/* VENTANA MODAL: DETALLES DE LA EMPRESA SELECCIONADA */}
-      {/* ======================================================= */}
       {selectedEmpresa && (
         <div className="fixed inset-0 bg-ink/70 z-50 flex items-center justify-center p-5 backdrop-blur-sm">
           <div className="bg-white rounded max-w-[700px] w-full shadow-2xl flex flex-col max-h-[90vh]">
-            
-            {/* Cabecera del Modal */}
             <div className="p-6 border-b border-steel flex justify-between items-start bg-paper/30">
               <div>
                 <h3 className="text-[22px] font-oswald uppercase tracking-wide text-ink m-0">{selectedEmpresa.nombre}</h3>
@@ -254,10 +283,7 @@ export default function MasterPanel() {
               </button>
             </div>
 
-            {/* Contenido scrolleable */}
             <div className="p-6 overflow-y-auto">
-              
-              {/* Tarjetas de salud de la empresa */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
                 <div className="border border-steel rounded p-3 text-center">
                   <div className="text-[10px] uppercase text-steel-2 font-bold mb-1">Locales</div>
@@ -277,7 +303,6 @@ export default function MasterPanel() {
                 </div>
               </div>
 
-              {/* Lista de Locales de esta empresa */}
               <h4 className="text-[13px] font-bold uppercase tracking-wider text-ink mb-4 border-b border-steel pb-2">Cartera de Clientes ({localesSeleccionados.length})</h4>
               
               <div className="space-y-3">
@@ -303,12 +328,10 @@ export default function MasterPanel() {
                   </div>
                 )}
               </div>
-
             </div>
           </div>
         </div>
       )}
-
     </div>
   );
 }

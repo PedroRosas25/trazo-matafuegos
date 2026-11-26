@@ -1,5 +1,5 @@
-import { initializeApp } from "firebase/app";
-import { getFirestore } from "firebase/firestore"; // <-- Eliminamos el caché persistente
+import { initializeApp, getApps, getApp } from "firebase/app";
+import { getFirestore } from "firebase/firestore";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { getStorage } from "firebase/storage";
 
@@ -12,10 +12,15 @@ const firebaseConfig = {
   appId: "1:909345151706:web:246f0af8437622cc01a3e3"
 };
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
-// Inicializamos la base de datos limpia y en vivo
+// Instancia secundaria para crear usuarios desde MasterPanel sin cerrar tu sesión de superadmin
+const secondaryApp = getApps().some(a => a.name === "Secondary")
+  ? getApp("Secondary")
+  : initializeApp(firebaseConfig, "Secondary");
+
 export const db = getFirestore(app);
 export const auth = getAuth(app);
+export const secondaryAuth = getAuth(secondaryApp);
 export const googleProvider = new GoogleAuthProvider();
 export const storage = getStorage(app);
