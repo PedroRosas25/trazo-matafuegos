@@ -9,14 +9,14 @@ import ClienteDetalle from './pages/ClienteDetalle';
 import MiLocal from './pages/MiLocal';
 import ProtectedRoute from './components/ProtectedRoute';
 import AdminRutas from './pages/AdminRutas';
-
-// Importamos tu nueva consola de mando secreta
-import MasterPanel from './pages/MasterPanel'; 
+import InstallPWAModal from './components/InstallPWAModal';
+import MasterPanel from './pages/MasterPanel';
 
 function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <InstallPWAModal />
         <Routes>
           {/* 🟢 ZONA PÚBLICA */}
           <Route path="/" element={<Login />} />
