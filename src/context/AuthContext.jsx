@@ -8,6 +8,7 @@ const AuthContext = createContext();
 // Lista de correos con acceso al Panel Maestro (Superadmins)
 const SUPER_ADMINS = [
   'mr.pepper216@gmail.com',
+  'jfbatallerechegaray200@gmail.com',
 ];
 
 export function AuthProvider({ children }) {
