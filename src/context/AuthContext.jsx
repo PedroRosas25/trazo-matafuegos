@@ -8,7 +8,7 @@ const AuthContext = createContext();
 // Lista de correos con acceso al Panel Maestro (Superadmins)
 const SUPER_ADMINS = [
   'mr.pepper216@gmail.com',
-  'jfbatallerechegaray200@gmail.com',
+  'jfbatallerechegaray2000@gmail.com',
 ];
 
 export function AuthProvider({ children }) {
@@ -21,7 +21,6 @@ export function AuthProvider({ children }) {
       if (currentUser && currentUser.email) {
         const emailNormalizado = currentUser.email.toLowerCase();
 
-        // 1. Superadmin (acceso global al Master Panel)
         if (SUPER_ADMINS.includes(emailNormalizado)) {
           setUserData({
             email: emailNormalizado,
@@ -34,7 +33,6 @@ export function AuthProvider({ children }) {
           return;
         }
 
-        // 2. Usuario registrado en Firestore (admin, tecnico o local)
         try {
           const userRef = doc(db, 'usuarios', emailNormalizado);
           const userSnap = await getDoc(userRef);

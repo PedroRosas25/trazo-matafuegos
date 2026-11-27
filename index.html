@@ -11,11 +11,18 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
 
-    <!-- Conectamos el Manifest y le damos color a la barra del celular -->
+    <!-- PWA estándar (Android / Desktop) -->
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#1B2226" />
-    
-    <!-- Encendemos el Service Worker para habilitar la instalación -->
+    <meta name="mobile-web-app-capable" content="yes" />
+
+    <!-- PWA específico para iOS (Safari) -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="apple-mobile-web-app-title" content="Trazo" />
+    <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
+
+    <!-- Registro del Service Worker -->
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
